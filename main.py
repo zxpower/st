@@ -7,6 +7,7 @@ import argparse
 import os
 import shutil
 import sys
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -128,6 +129,29 @@ class STScraper:
                     print('Not logged in yet. Finish the login and press Enter again.',
                           file=sys.stderr)
                     input()
+
+    def keep_alive(self, minutes):
+        """
+        Open a portal page regularly, so the session does not expire due to inactivity
+
+        :param minutes: minutes between the requests
+        """
+        with self.browser_session():
+            while True:
+                # Other scripts may have updated the session in the meantime
+                self._page.context.clear_cookies()
+                self._page.context.add_cookies(self._load_session())
+                try:
+                    self._open_page(self._page, self.DATA_URL)
+                    status = 'Session is active'
+                except NotLoggedInError:
+                    raise
+                except (PlaywrightError, SessionError) as error:
+                    if self._page.is_closed():
+                        raise
+                    status = f'Refresh failed, will try again: {error}'
+                print(f'{datetime.now():%Y-%m-%d %H:%M:%S} {status}', file=sys.stderr)
+                time.sleep(minutes * 60)
 
     def _open_page(self, page, url):
         """
@@ -348,6 +372,9 @@ def main():
     )
     parser.add_argument('--login', action='store_true',
                         help='Open a browser window to log in and save the session')
+    parser.add_argument('--keep-alive', nargs='?', type=int, const=10, metavar='MINUTES',
+                        help='Keep the session active until stopped with Ctrl+C, '
+                             'refreshing it every MINUTES (default: 10)')
     parser.add_argument('--browser', default=None,
                         help='Path to a Chromium based browser')
     parser.add_argument('--objectid', default=None, help='Object ID')
@@ -360,11 +387,25 @@ def main():
     parser.add_argument('--outfile', default=None, help='Save data in specified file')
     opts = parser.parse_args()
 
+    if opts.keep_alive is not None:
+        if opts.keep_alive < 1:
+            parser.error('--keep-alive must be at least 1 minute')
+        if opts.objectid or opts.meter:
+            parser.error('--keep-alive cannot be used while retrieving data, '
+                         'run it in a separate terminal')
+
     if opts.login:
         STScraper(browser_path=opts.browser).login()
         print(f'Session saved in {SESSION_FILE}', file=sys.stderr)
-        if not opts.objectid and not opts.meter:
+        if opts.keep_alive is None and not opts.objectid and not opts.meter:
             return
+
+    if opts.keep_alive is not None:
+        try:
+            STScraper(browser_path=opts.browser).keep_alive(opts.keep_alive)
+        except KeyboardInterrupt:
+            print('Stopped', file=sys.stderr)
+        return
 
     if not opts.objectid:
         raise TypeError('Object ID must be set')

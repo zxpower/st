@@ -24,6 +24,14 @@ Log in using the opened window, then return to the terminal and press Enter whil
 
 Installed Chrome, Brave, Edge or Chromium is used automatically. Use `--browser` to specify the path of another Chromium based browser, or run `playwright install chromium` if you have none. Browser extensions are not available in the login window, so use a login method that does not need them.
 
+### Keep the session active
+
+```bash
+python3 main.py --keep-alive
+```
+
+This keeps a browser window open and loads a portal page every 10 minutes until you stop it with Ctrl+C. Use e.g. `--keep-alive 5` to change the interval, or combine it with `--login`. Run the other commands in a separate terminal. It only helps with sessions that expire due to inactivity, and does not work while the computer is asleep.
+
 ### Get the data
 
 A browser window opens briefly while the data is retrieved and closes automatically, because the portal rejects requests that do not come from a regular browser.
