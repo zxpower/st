@@ -6,11 +6,15 @@ import argparse
 import json
 import sys
 from calendar import monthrange
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from itertools import pairwise
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from main import NoDataError, STScraper, SessionError
+
+
+TIME_ZONE = ZoneInfo('Europe/Riga')
 
 
 def get_days(year, month, today=None):
@@ -32,6 +36,23 @@ def is_quarter_hourly(data):
     times = [datetime.fromisoformat(reading['data']) for reading in readings]
     steps = [end - start for start, end in pairwise(times)]
     return bool(steps) and min(steps) == timedelta(minutes=15)
+
+
+def count_missing(data, day, interval):
+    """
+    Count the readings missing from a day, which has 23 or 25 hours when the clocks change
+
+    :param interval: time between the readings
+    :return: missing readings by type, e.g. {'A+': 4}, empty if the day is complete
+    """
+    start, end = (datetime(d.year, d.month, d.day, tzinfo=TIME_ZONE).astimezone(timezone.utc)
+                  for d in (day, day + timedelta(days=1)))
+    expected = (end - start) // interval
+
+    series = data if isinstance(data, dict) else {'A+': data}
+    missing = {name: expected - sum(reading['value'] is not None for reading in readings)
+               for name, readings in series.items()}
+    return {name: count for name, count in missing.items() if count > 0}
 
 
 def main():
@@ -56,9 +77,11 @@ def main():
     opts.outdir.mkdir(parents=True, exist_ok=True)
     scraper = STScraper(opts.objectid, opts.meter, opts.browser)
     granularity = scraper.GRANULARITY_HOUR
+    interval = timedelta(hours=1)
     suffix = ''
     if opts.quarter_hours:
         granularity = scraper.GRANULARITY_NATIVE
+        interval = timedelta(minutes=15)
         suffix = '-15min'
 
     with scraper.browser_session():
@@ -76,6 +99,12 @@ def main():
             outfile = opts.outdir / f'{day}{suffix}.json'
             outfile.write_text(json.dumps(data, indent=4), encoding='utf8')
             print(f'Saved {outfile}')
+
+            missing = count_missing(data, day, interval)
+            if missing:
+                details = ', '.join(f'{name}: {count}' for name, count in missing.items())
+                print(f'Warning: {day} is incomplete, missing readings: {details}',
+                      file=sys.stderr)
 
 
 if __name__ == '__main__':

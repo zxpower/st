@@ -52,7 +52,7 @@ python3 main.py \
 
 ### Get hourly or 15 minute data for a whole month
 
-`hourly.py` saves hourly data for each day of the month in a separate file, e.g. `data/2026-11-01.json`. For the current month it stops at yesterday. Days without readings are skipped, as the portal may publish them later. Existing files are overwritten.
+`hourly.py` saves hourly data for each day of the month in a separate file, e.g. `data/2026-11-01.json`. For the current month it stops at yesterday. Days without readings are skipped, as the portal may publish them later, and a warning is shown for days with only some of the readings. Run the script again later to get the complete data. Existing files are overwritten.
 
 ```bash
 python3 hourly.py \
@@ -64,3 +64,5 @@ python3 hourly.py \
 ```
 
 Add `--quarter-hours` to get 15 minute data instead. It is saved in separate files, e.g. `data/2026-11-01-15min.json`.
+
+The times in the files are in UTC and mark the end of each interval.
