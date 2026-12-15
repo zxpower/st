@@ -4,7 +4,7 @@ Script allows you to scrape your smart electricity meter consumption data from [
 
 ## Example usage
 
-Example code is included in `main.py` file. To start using script first prepare environment and install necessary packages:
+Example code is included in `main.py` file. Python 3.10 or newer is required. To start using script first prepare environment and install necessary packages:
 
 ```bash
 python3 -m venv venv
@@ -12,12 +12,34 @@ source venv/bin/activate
 pip3 install -r requirements.txt
 ```
 
-Then you can run following command by replacing `username` with your Mans e-ST portal's username, `password` with your password, `objectid` and `meter` params could be obtained from Mans e-ST [Objektu informācija](https://mans.e-st.lv/lv/private/objektu-parskats/) page by inspecting your property details and looking for "Objekta EIC kods" and "Skaitītāja numurs".
+### Log in
+
+The portal only accepts logins through external identity providers, so the login is done in a browser window:
+
+```bash
+python3 main.py --login
+```
+
+Log in using the opened window, then return to the terminal and press Enter while the window is still open. The script checks that you are logged in and asks you to try again if you are not. The session cookies are saved in `~/.config/st-scraper/session.json`. Anyone with this file can access your account while the session is valid, so do not share it. When the session expires, run `--login` again.
+
+Installed Chrome, Brave, Edge or Chromium is used automatically. Use `--browser` to specify the path of another Chromium based browser, or run `playwright install chromium` if you have none. Browser extensions are not available in the login window, so use a login method that does not need them.
+
+### Keep the session active
+
+```bash
+python3 main.py --keep-alive
+```
+
+This keeps a browser window open and loads a portal page every 10 minutes until you stop it with Ctrl+C. Use e.g. `--keep-alive 5` to change the interval, or combine it with `--login`. Run the other commands in a separate terminal. It only helps with sessions that expire due to inactivity, and does not work while the computer is asleep.
+
+### Get the data
+
+A browser window opens briefly while the data is retrieved and closes automatically, because the portal rejects requests that do not come from a regular browser.
+
+Run following command by replacing `objectid` and `meter` params, which could be obtained from Mans e-ST [Objektu informācija](https://mans.e-st.lv/lv/private/objektu-parskats/) page by inspecting your property details and looking for "Objekta EIC kods" and "Skaitītāja numurs".
 
 ```bash
 python3 main.py \
-    --username 'username' \
-    --password 'password' \
     --objectid 'objectid' \
     --meter meter \
     --period day \
@@ -27,3 +49,20 @@ python3 main.py \
     --neto True \
     --outfile data.json
 ```
+
+### Get hourly or 15 minute data for a whole month
+
+`hourly.py` saves hourly data for each day of the month in a separate file. Each meter has its own directory, e.g. `data/<meter>/2026-11-01.json`. For the current month it stops at yesterday. Days without readings are skipped, as the portal may publish them later, and a warning is shown for days with only some of the readings. Run the script again later to get the complete data. Existing files are overwritten.
+
+```bash
+python3 hourly.py \
+    --objectid 'objectid' \
+    --meter meter \
+    --year 2026 \
+    --month 11 \
+    --outdir data
+```
+
+Add `--quarter-hours` to get 15 minute data instead. It is saved in separate files, e.g. `data/<meter>/2026-11-01-15min.json`.
+
+The times in the files are in UTC and mark the end of each interval.

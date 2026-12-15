@@ -4,10 +4,46 @@ Smart electricity meter consumption data scraper for e-st.lv
 
 import json
 import argparse
+import os
+import shutil
+import sys
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
+from pathlib import Path
 from urllib.parse import urlencode
-import requests
+from playwright.sync_api import Error as PlaywrightError, sync_playwright
 from pyquery import PyQuery
+
+SESSION_FILE = Path.home() / '.config' / 'st-scraper' / 'session.json'
+
+BROWSERS = (
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    'google-chrome',
+    'brave-browser',
+    'microsoft-edge',
+    'chromium',
+)
+
+
+class SessionError(Exception):
+    """
+    Portal session is missing, expired or could not be used
+    """
+
+
+class NotLoggedInError(SessionError):
+    """
+    The portal shows the login page instead of the requested page
+    """
+
+
+class NoDataError(Exception):
+    """
+    The portal has no readings for the requested period
+    """
 
 
 class STScraper:
@@ -16,7 +52,9 @@ class STScraper:
     """
 
     BASE_HOST = 'https://mans.e-st.lv'
-    LOGIN_URL = BASE_HOST + '/lv/private/user-authentification/'
+    COOKIE_URLS = (BASE_HOST, 'https://www.e-st.lv')
+    SESSION_COOKIE = 'PROD_ST_SESSION'
+    LOGIN_SELECTOR = 'div#user-authentication'
     DATA_URL = BASE_HOST + '/lv/private/paterini-un-norekini/paterinu-grafiki/'
 
     # Data url parameters
@@ -25,24 +63,138 @@ class STScraper:
     PERIOD_MONTH = 'M'
     PERIOD_YEAR = 'Y'
 
+    GRANULARITY_NATIVE = 'N'  # interval recorded by the meter, e.g. 15 minutes
     GRANULARITY_HOUR = 'H'
     GRANULARITY_DAY = 'D'
 
-    def __init__(self, login, password, object_id, meter_id):
+    def __init__(self, object_id=None, meter_id=None, browser_path=None,
+                 session_file=SESSION_FILE):
         """
         Class initialisation
 
-        :param login: username
-        :param password: user password
-        :param meter_id: object EIC ID
+        :param object_id: object EIC ID
         :param meter_id: smart meter ID
+        :param browser_path: Chromium based browser executable
+        :param session_file: file where the session cookies are stored
         """
-        self.login = login
-        self.password = password
         self.object_id = object_id
         self.meter_id = meter_id
 
-        self.session = requests.Session()
+        self.browser_path = browser_path or next(filter(None, map(shutil.which, BROWSERS)), None)
+        self.session_file = Path(session_file)
+        self._page = None
+
+    @contextmanager
+    def _browser_context(self):
+        """
+        Open a browser window. It has to be visible, as the portal rejects requests
+        from headless browsers and HTTP libraries.
+        """
+        try:
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(headless=False,
+                                                     executable_path=self.browser_path)
+                yield browser.new_context(no_viewport=True)
+                browser.close()
+        except PlaywrightError as error:
+            raise SessionError(f'Browser failed: {error}') from error
+
+    @contextmanager
+    def browser_session(self):
+        """
+        Keep one browser window with the stored session open for several requests
+        """
+        cookies = self._load_session()
+
+        with self._browser_context() as context:
+            context.add_cookies(cookies)
+            self._page = context.new_page()
+            try:
+                yield
+            finally:
+                self._page = None
+
+    def login(self):
+        """
+        Open a browser window, let the user log in and store the session cookies
+        """
+        with self._browser_context() as context:
+            context.new_page().goto(self.DATA_URL)
+            print('Log in using the browser window. Keep it open and press Enter here '
+                  'when you are logged in.', file=sys.stderr)
+            input()
+
+            # The session cookie is set before the login, so it does not prove anything
+            while True:
+                page = context.new_page()
+                try:
+                    self._open_page(page, self.DATA_URL)
+                    break
+                except NotLoggedInError:
+                    page.close()
+                    print('Not logged in yet. Finish the login and press Enter again.',
+                          file=sys.stderr)
+                    input()
+
+    def keep_alive(self, minutes):
+        """
+        Open a portal page regularly, so the session does not expire due to inactivity
+
+        :param minutes: minutes between the requests
+        """
+        with self.browser_session():
+            while True:
+                # Other scripts may have updated the session in the meantime
+                self._page.context.clear_cookies()
+                self._page.context.add_cookies(self._load_session())
+                try:
+                    self._open_page(self._page, self.DATA_URL)
+                    status = 'Session is active'
+                except NotLoggedInError:
+                    raise
+                except (PlaywrightError, SessionError) as error:
+                    if self._page.is_closed():
+                        raise
+                    status = f'Refresh failed, will try again: {error}'
+                print(f'{datetime.now():%Y-%m-%d %H:%M:%S} {status}', file=sys.stderr)
+                time.sleep(minutes * 60)
+
+    def _open_page(self, page, url):
+        """
+        Open a portal page that requires login and store the updated session
+
+        :return: parsed page
+        """
+        response = page.goto(url, wait_until='domcontentloaded')
+        if not response.ok:
+            raise SessionError(f'The portal returned HTTP {response.status}')
+
+        root = PyQuery(response.text())
+        if root(self.LOGIN_SELECTOR):
+            raise NotLoggedInError('The session has expired, run with --login again')
+
+        # The portal may have issued a new session cookie
+        self._save_session(page.context)
+        return root
+
+    def _save_session(self, context):
+        """Store the portal cookies in a file readable only by the current user."""
+        cookies = context.cookies(list(self.COOKIE_URLS))
+
+        if not any(cookie['name'] == self.SESSION_COOKIE for cookie in cookies):
+            raise SessionError(f'{self.SESSION_COOKIE} cookie not found, login was not completed')
+
+        self.session_file.parent.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(self.session_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with open(descriptor, 'w', encoding='utf8') as f:
+            json.dump(cookies, f)
+
+    def _load_session(self):
+        """Load the stored session cookies."""
+        try:
+            return json.loads(self.session_file.read_text(encoding='utf8'))
+        except FileNotFoundError as error:
+            raise SessionError('No saved session, run with --login first') from error
 
     def _get_current_date(self):
         """Get the current year, month, and day as a dictionary."""
@@ -109,7 +261,6 @@ class STScraper:
             params['date'] = f'{day}.{month}.{year}'
             params['granularity'] = granularity
 
-        print(self.DATA_URL + '?' + urlencode(params))
         return self.DATA_URL + '?' + urlencode(params)
 
     @staticmethod
@@ -132,7 +283,12 @@ class STScraper:
         :param response_data: graph json source
         :return: parsed data
         """
+        if 'A+' not in response_data['values']:
+            raise NoDataError('The portal has no readings for this period yet')
+
         response_cons_data = response_data['values']['A+']['total']['data']
+        if not response_cons_data:
+            raise NoDataError('The portal has no readings for this period yet')
 
         if "A-" in response_data['values'].keys():
             response_neto_data = response_data['values']['A-']['total']['data']
@@ -159,18 +315,20 @@ class STScraper:
 
         return data
 
-    def get_day_data(self, neto=True, year=None, month=None, day=None):
+    def get_day_data(self, neto=True, year=None, month=None, day=None,
+                     granularity=GRANULARITY_HOUR):
         """
         Get the data of the specified day
 
         :param year:
         :param month:
         :param day:
+        :param granularity: self.GRANULARITY_HOUR or self.GRANULARITY_NATIVE
         :return:
         """
         response = self._fetch_remote_data(period=self.PERIOD_DAY, month=month,
                                            year=year, day=day,
-                                           granularity=self.GRANULARITY_HOUR)
+                                           granularity=granularity)
         return self._format_response(response, neto)
 
     def get_month_data(self, neto=True, year=None, month=None):
@@ -197,31 +355,21 @@ class STScraper:
 
     def _fetch_remote_data(self, **kwargs):
         """
-        Do authentification and retrieve the data
+        Retrieve the data using the stored session
 
         :param kwargs:
         :return:
         """
-        response = self.session.get(self._get_data_url(**kwargs))
-        root = PyQuery(response.text)
+        if self._page is None:
+            with self.browser_session():
+                return self._fetch_remote_data(**kwargs)
 
-        fields = (
-            '_token',
-            'returnUrl',
-            'login',
-            'password'
-        )
-
-        values = {}
-        for field in fields:
-            values[field] = root(f'input[name={field}]').attr('value')
-
-        values['login'] = self.login
-        values['password'] = self.password
-
-        response = self.session.post(self.LOGIN_URL, data=values)
-        root = PyQuery(response.text)
+        root = self._open_page(self._page, self._get_data_url(**kwargs))
         values = root('div.chart').attr('data-values')
+        if not values:
+            raise SessionError('Logged in, but the page has no consumption data. Check the object '
+                               'ID, meter and date')
+
         return json.loads(values)
 
 
@@ -232,8 +380,13 @@ def main():
     parser = argparse.ArgumentParser(
         description='mans.e-st.lv electricity consumption data scraper'
     )
-    parser.add_argument('--username', default=None, help='Website username')
-    parser.add_argument('--password', default=None, help='Website password')
+    parser.add_argument('--login', action='store_true',
+                        help='Open a browser window to log in and save the session')
+    parser.add_argument('--keep-alive', nargs='?', type=int, const=10, metavar='MINUTES',
+                        help='Keep the session active until stopped with Ctrl+C, '
+                             'refreshing it every MINUTES (default: 10)')
+    parser.add_argument('--browser', default=None,
+                        help='Path to a Chromium based browser')
     parser.add_argument('--objectid', default=None, help='Object ID')
     parser.add_argument('--meter', default=None, help='Electricity meter ID')
     parser.add_argument('--period', default='month', help='Report data time period')
@@ -244,8 +397,25 @@ def main():
     parser.add_argument('--outfile', default=None, help='Save data in specified file')
     opts = parser.parse_args()
 
-    if not opts.username or not opts.password:
-        raise TypeError('Username and/or password must be set')
+    if opts.keep_alive is not None:
+        if opts.keep_alive < 1:
+            parser.error('--keep-alive must be at least 1 minute')
+        if opts.objectid or opts.meter:
+            parser.error('--keep-alive cannot be used while retrieving data, '
+                         'run it in a separate terminal')
+
+    if opts.login:
+        STScraper(browser_path=opts.browser).login()
+        print(f'Session saved in {SESSION_FILE}', file=sys.stderr)
+        if opts.keep_alive is None and not opts.objectid and not opts.meter:
+            return
+
+    if opts.keep_alive is not None:
+        try:
+            STScraper(browser_path=opts.browser).keep_alive(opts.keep_alive)
+        except KeyboardInterrupt:
+            print('Stopped', file=sys.stderr)
+        return
 
     if not opts.objectid:
         raise TypeError('Object ID must be set')
@@ -253,7 +423,7 @@ def main():
     if not opts.meter:
         raise TypeError('Electricity meter ID must be set')
 
-    scraper = STScraper(opts.username, opts.password, opts.objectid, opts.meter)
+    scraper = STScraper(opts.objectid, opts.meter, opts.browser)
 
     # Adjusted call to data retrieval methods based on selected period
     if opts.period == 'year':
@@ -273,4 +443,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except (SessionError, NoDataError) as exc:
+        sys.exit(f'Error: {exc}')

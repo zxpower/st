@@ -2,3 +2,4 @@
 venv
 *.json
 notes.txt
+__pycache__
