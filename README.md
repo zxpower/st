@@ -41,3 +41,16 @@ python3 main.py \
     --neto True \
     --outfile data.json
 ```
+
+### Get hourly data for a whole month
+
+`hourly.py` saves hourly data for each day of the month in a separate file, e.g. `data/2026-11-01.json`. For the current month it stops at yesterday. Existing files are overwritten.
+
+```bash
+python3 hourly.py \
+    --objectid 'objectid' \
+    --meter meter \
+    --year 2026 \
+    --month 11 \
+    --outdir data
+```

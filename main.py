@@ -67,6 +67,7 @@ class STScraper:
 
         self.browser_path = browser_path or next(filter(None, map(shutil.which, BROWSERS)), None)
         self.session_file = Path(session_file)
+        self._page = None
 
     @contextmanager
     def _browser_context(self):
@@ -82,6 +83,21 @@ class STScraper:
                 browser.close()
         except PlaywrightError as error:
             raise SessionError(f'Browser failed: {error}') from error
+
+    @contextmanager
+    def browser_session(self):
+        """
+        Keep one browser window with the stored session open for several requests
+        """
+        cookies = self._load_session()
+
+        with self._browser_context() as context:
+            context.add_cookies(cookies)
+            self._page = context.new_page()
+            try:
+                yield
+            finally:
+                self._page = None
 
     def login(self):
         """
@@ -271,23 +287,21 @@ class STScraper:
         :param kwargs:
         :return:
         """
-        cookies = self._load_session()
+        if self._page is None:
+            with self.browser_session():
+                return self._fetch_remote_data(**kwargs)
 
-        with self._browser_context() as context:
-            context.add_cookies(cookies)
-            response = context.new_page().goto(self._get_data_url(**kwargs),
-                                               wait_until='domcontentloaded')
-            if not response.ok:
-                raise SessionError(f'The portal returned HTTP {response.status}')
+        response = self._page.goto(self._get_data_url(**kwargs), wait_until='domcontentloaded')
+        if not response.ok:
+            raise SessionError(f'The portal returned HTTP {response.status}')
 
-            values = PyQuery(response.text())('div.chart').attr('data-values')
-            if not values:
-                raise SessionError('No consumption data in the response. The session has probably '
-                                   'expired, run with --login again')
+        values = PyQuery(response.text())('div.chart').attr('data-values')
+        if not values:
+            raise SessionError('No consumption data in the response. The session has probably '
+                               'expired, run with --login again')
 
-            # The portal may have issued a new session cookie
-            self._save_session(context)
-
+        # The portal may have issued a new session cookie
+        self._save_session(self._page.context)
         return json.loads(values)
 
 

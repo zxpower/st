@@ -1,0 +1,58 @@
+"""
+Save hourly e-st.lv consumption data for each day of a month
+"""
+
+import argparse
+import json
+import sys
+from calendar import monthrange
+from datetime import date, timedelta
+from pathlib import Path
+
+from main import STScraper, SessionError
+
+
+def get_days(year, month, today=None):
+    """
+    Get the days of the month up to and including yesterday
+
+    :return: list of dates, empty if the month has no finished days
+    """
+    yesterday = (today or date.today()) - timedelta(days=1)
+    days = (date(year, month, day) for day in range(1, monthrange(year, month)[1] + 1))
+    return [day for day in days if day <= yesterday]
+
+
+def main():
+    """
+    Main function
+    """
+    parser = argparse.ArgumentParser(description=__doc__.strip())
+    parser.add_argument('--objectid', required=True, help='Object ID')
+    parser.add_argument('--meter', required=True, help='Electricity meter ID')
+    parser.add_argument('--year', required=True, type=int)
+    parser.add_argument('--month', required=True, type=int, choices=range(1, 13), metavar='1-12')
+    parser.add_argument('--outdir', default='data', type=Path, help='Directory for the files')
+    parser.add_argument('--browser', default=None, help='Path to a Chromium based browser')
+    opts = parser.parse_args()
+
+    days = get_days(opts.year, opts.month)
+    if not days:
+        parser.error(f'{opts.year}-{opts.month:02} has no finished days yet')
+
+    opts.outdir.mkdir(parents=True, exist_ok=True)
+    scraper = STScraper(opts.objectid, opts.meter, opts.browser)
+
+    with scraper.browser_session():
+        for day in days:
+            data = scraper.get_day_data(year=f'{day:%Y}', month=f'{day:%m}', day=f'{day:%d}')
+            outfile = opts.outdir / f'{day}.json'
+            outfile.write_text(json.dumps(data, indent=4), encoding='utf8')
+            print(f'Saved {outfile}')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except SessionError as exc:
+        sys.exit(f'Error: {exc}')
