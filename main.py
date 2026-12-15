@@ -49,6 +49,7 @@ class STScraper:
     PERIOD_MONTH = 'M'
     PERIOD_YEAR = 'Y'
 
+    GRANULARITY_NATIVE = 'N'  # interval recorded by the meter, e.g. 15 minutes
     GRANULARITY_HOUR = 'H'
     GRANULARITY_DAY = 'D'
 
@@ -244,18 +245,20 @@ class STScraper:
 
         return data
 
-    def get_day_data(self, neto=True, year=None, month=None, day=None):
+    def get_day_data(self, neto=True, year=None, month=None, day=None,
+                     granularity=GRANULARITY_HOUR):
         """
         Get the data of the specified day
 
         :param year:
         :param month:
         :param day:
+        :param granularity: self.GRANULARITY_HOUR or self.GRANULARITY_NATIVE
         :return:
         """
         response = self._fetch_remote_data(period=self.PERIOD_DAY, month=month,
                                            year=year, day=day,
-                                           granularity=self.GRANULARITY_HOUR)
+                                           granularity=granularity)
         return self._format_response(response, neto)
 
     def get_month_data(self, neto=True, year=None, month=None):

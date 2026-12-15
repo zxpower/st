@@ -1,12 +1,13 @@
 """
-Save hourly e-st.lv consumption data for each day of a month
+Save hourly or 15 minute e-st.lv consumption data for each day of a month
 """
 
 import argparse
 import json
 import sys
 from calendar import monthrange
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 
 from main import STScraper, SessionError
@@ -23,6 +24,16 @@ def get_days(year, month, today=None):
     return [day for day in days if day <= yesterday]
 
 
+def is_quarter_hourly(data):
+    """
+    Check that the readings are 15 minutes apart
+    """
+    readings = data['A+'] if isinstance(data, dict) else data
+    times = [datetime.fromisoformat(reading['data']) for reading in readings]
+    steps = [end - start for start, end in pairwise(times)]
+    return bool(steps) and min(steps) == timedelta(minutes=15)
+
+
 def main():
     """
     Main function
@@ -32,6 +43,8 @@ def main():
     parser.add_argument('--meter', required=True, help='Electricity meter ID')
     parser.add_argument('--year', required=True, type=int)
     parser.add_argument('--month', required=True, type=int, choices=range(1, 13), metavar='1-12')
+    parser.add_argument('--quarter-hours', action='store_true',
+                        help='Save 15 minute data instead of hourly data')
     parser.add_argument('--outdir', default='data', type=Path, help='Directory for the files')
     parser.add_argument('--browser', default=None, help='Path to a Chromium based browser')
     opts = parser.parse_args()
@@ -42,11 +55,20 @@ def main():
 
     opts.outdir.mkdir(parents=True, exist_ok=True)
     scraper = STScraper(opts.objectid, opts.meter, opts.browser)
+    granularity = scraper.GRANULARITY_HOUR
+    suffix = ''
+    if opts.quarter_hours:
+        granularity = scraper.GRANULARITY_NATIVE
+        suffix = '-15min'
 
     with scraper.browser_session():
         for day in days:
-            data = scraper.get_day_data(year=f'{day:%Y}', month=f'{day:%m}', day=f'{day:%d}')
-            outfile = opts.outdir / f'{day}.json'
+            data = scraper.get_day_data(year=f'{day:%Y}', month=f'{day:%m}', day=f'{day:%d}',
+                                        granularity=granularity)
+            if opts.quarter_hours and not is_quarter_hourly(data):
+                raise SessionError(f'The portal did not return 15 minute data for {day}')
+
+            outfile = opts.outdir / f'{day}{suffix}.json'
             outfile.write_text(json.dumps(data, indent=4), encoding='utf8')
             print(f'Saved {outfile}')
 

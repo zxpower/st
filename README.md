@@ -42,7 +42,7 @@ python3 main.py \
     --outfile data.json
 ```
 
-### Get hourly data for a whole month
+### Get hourly or 15 minute data for a whole month
 
 `hourly.py` saves hourly data for each day of the month in a separate file, e.g. `data/2026-11-01.json`. For the current month it stops at yesterday. Existing files are overwritten.
 
@@ -54,3 +54,5 @@ python3 hourly.py \
     --month 11 \
     --outdir data
 ```
+
+Add `--quarter-hours` to get 15 minute data instead. It is saved in separate files, e.g. `data/2026-11-01-15min.json`.
