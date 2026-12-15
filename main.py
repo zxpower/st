@@ -33,6 +33,12 @@ class SessionError(Exception):
     """
 
 
+class NotLoggedInError(SessionError):
+    """
+    The portal shows the login page instead of the requested page
+    """
+
+
 class STScraper:
     """
     Smart electricity meter consumption data scraper class for e-st.lv
@@ -41,6 +47,7 @@ class STScraper:
     BASE_HOST = 'https://mans.e-st.lv'
     COOKIE_URLS = (BASE_HOST, 'https://www.e-st.lv')
     SESSION_COOKIE = 'PROD_ST_SESSION'
+    LOGIN_SELECTOR = 'div#user-authentication'
     DATA_URL = BASE_HOST + '/lv/private/paterini-un-norekini/paterinu-grafiki/'
 
     # Data url parameters
@@ -109,7 +116,36 @@ class STScraper:
             print('Log in using the browser window. Keep it open and press Enter here '
                   'when you are logged in.', file=sys.stderr)
             input()
-            self._save_session(context)
+
+            # The session cookie is set before the login, so it does not prove anything
+            while True:
+                page = context.new_page()
+                try:
+                    self._open_page(page, self.DATA_URL)
+                    break
+                except NotLoggedInError:
+                    page.close()
+                    print('Not logged in yet. Finish the login and press Enter again.',
+                          file=sys.stderr)
+                    input()
+
+    def _open_page(self, page, url):
+        """
+        Open a portal page that requires login and store the updated session
+
+        :return: parsed page
+        """
+        response = page.goto(url, wait_until='domcontentloaded')
+        if not response.ok:
+            raise SessionError(f'The portal returned HTTP {response.status}')
+
+        root = PyQuery(response.text())
+        if root(self.LOGIN_SELECTOR):
+            raise NotLoggedInError('The session has expired, run with --login again')
+
+        # The portal may have issued a new session cookie
+        self._save_session(page.context)
+        return root
 
     def _save_session(self, context):
         """Store the portal cookies in a file readable only by the current user."""
@@ -294,17 +330,12 @@ class STScraper:
             with self.browser_session():
                 return self._fetch_remote_data(**kwargs)
 
-        response = self._page.goto(self._get_data_url(**kwargs), wait_until='domcontentloaded')
-        if not response.ok:
-            raise SessionError(f'The portal returned HTTP {response.status}')
-
-        values = PyQuery(response.text())('div.chart').attr('data-values')
+        root = self._open_page(self._page, self._get_data_url(**kwargs))
+        values = root('div.chart').attr('data-values')
         if not values:
-            raise SessionError('No consumption data in the response. The session has probably '
-                               'expired, run with --login again')
+            raise SessionError('Logged in, but the page has no consumption data. Check the object '
+                               'ID, meter and date')
 
-        # The portal may have issued a new session cookie
-        self._save_session(self._page.context)
         return json.loads(values)
 
 

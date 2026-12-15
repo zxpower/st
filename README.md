@@ -20,7 +20,7 @@ The portal only accepts logins through external identity providers, so the login
 python3 main.py --login
 ```
 
-Log in using the opened window, then return to the terminal and press Enter while the window is still open. The session cookies are saved in `~/.config/st-scraper/session.json`. Anyone with this file can access your account while the session is valid, so do not share it. When the session expires, run `--login` again.
+Log in using the opened window, then return to the terminal and press Enter while the window is still open. The script checks that you are logged in and asks you to try again if you are not. The session cookies are saved in `~/.config/st-scraper/session.json`. Anyone with this file can access your account while the session is valid, so do not share it. When the session expires, run `--login` again.
 
 Installed Chrome, Brave, Edge or Chromium is used automatically. Use `--browser` to specify the path of another Chromium based browser, or run `playwright install chromium` if you have none. Browser extensions are not available in the login window, so use a login method that does not need them.
 
