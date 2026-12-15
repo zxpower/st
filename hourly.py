@@ -66,7 +66,8 @@ def main():
     parser.add_argument('--month', required=True, type=int, choices=range(1, 13), metavar='1-12')
     parser.add_argument('--quarter-hours', action='store_true',
                         help='Save 15 minute data instead of hourly data')
-    parser.add_argument('--outdir', default='data', type=Path, help='Directory for the files')
+    parser.add_argument('--outdir', default='data', type=Path,
+                        help='Directory for the files, with a subdirectory for each meter')
     parser.add_argument('--browser', default=None, help='Path to a Chromium based browser')
     opts = parser.parse_args()
 
@@ -74,7 +75,8 @@ def main():
     if not days:
         parser.error(f'{opts.year}-{opts.month:02} has no finished days yet')
 
-    opts.outdir.mkdir(parents=True, exist_ok=True)
+    outdir = opts.outdir / opts.meter
+    outdir.mkdir(parents=True, exist_ok=True)
     scraper = STScraper(opts.objectid, opts.meter, opts.browser)
     granularity = scraper.GRANULARITY_HOUR
     interval = timedelta(hours=1)
@@ -96,9 +98,9 @@ def main():
             if opts.quarter_hours and not is_quarter_hourly(data):
                 raise SessionError(f'The portal did not return 15 minute data for {day}')
 
-            outfile = opts.outdir / f'{day}{suffix}.json'
+            outfile = outdir / f'{day}{suffix}.json'
             outfile.write_text(json.dumps(data, indent=4), encoding='utf8')
-            print(f'Saved {outfile}')
+            print(f'Saved {outfile.name}')
 
             missing = count_missing(data, day, interval)
             if missing:
