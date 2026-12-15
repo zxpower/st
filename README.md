@@ -26,6 +26,8 @@ Installed Chrome, Brave, Edge or Chromium is used automatically. Use `--browser`
 
 ### Get the data
 
+A browser window opens briefly while the data is retrieved and closes automatically, because the portal rejects requests that do not come from a regular browser.
+
 Run following command by replacing `objectid` and `meter` params, which could be obtained from Mans e-ST [Objektu informācija](https://mans.e-st.lv/lv/private/objektu-parskats/) page by inspecting your property details and looking for "Objekta EIC kods" and "Skaitītāja numurs".
 
 ```bash

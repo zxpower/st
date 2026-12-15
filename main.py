@@ -7,10 +7,10 @@ import argparse
 import os
 import shutil
 import sys
+from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from urllib.parse import urlencode
-import requests
 from playwright.sync_api import Error as PlaywrightError, sync_playwright
 from pyquery import PyQuery
 
@@ -29,7 +29,7 @@ BROWSERS = (
 
 class SessionError(Exception):
     """
-    Saved session is missing, expired or could not be created
+    Portal session is missing, expired or could not be used
     """
 
 
@@ -39,6 +39,7 @@ class STScraper:
     """
 
     BASE_HOST = 'https://mans.e-st.lv'
+    COOKIE_URLS = (BASE_HOST, 'https://www.e-st.lv')
     SESSION_COOKIE = 'PROD_ST_SESSION'
     DATA_URL = BASE_HOST + '/lv/private/paterini-un-norekini/paterinu-grafiki/'
 
@@ -51,63 +52,54 @@ class STScraper:
     GRANULARITY_HOUR = 'H'
     GRANULARITY_DAY = 'D'
 
-    def __init__(self, object_id=None, meter_id=None, session_file=SESSION_FILE):
+    def __init__(self, object_id=None, meter_id=None, browser_path=None,
+                 session_file=SESSION_FILE):
         """
         Class initialisation
 
         :param object_id: object EIC ID
         :param meter_id: smart meter ID
+        :param browser_path: Chromium based browser executable
         :param session_file: file where the session cookies are stored
         """
         self.object_id = object_id
         self.meter_id = meter_id
 
+        self.browser_path = browser_path or next(filter(None, map(shutil.which, BROWSERS)), None)
         self.session_file = Path(session_file)
-        self.session = requests.Session()
 
-    def login(self, browser_path=None):
+    @contextmanager
+    def _browser_context(self):
         """
-        Open a browser window, let the user log in and store the session cookies
-
-        :param browser_path: Chromium based browser executable
+        Open a browser window. It has to be visible, as the portal rejects requests
+        from headless browsers and HTTP libraries.
         """
-        browser_path = browser_path or next(filter(None, map(shutil.which, BROWSERS)), None)
-
         try:
             with sync_playwright() as playwright:
-                browser = playwright.chromium.launch(headless=False, executable_path=browser_path)
-                context = browser.new_context(no_viewport=True)
-                context.new_page().goto(self.DATA_URL)
-                print('Log in using the browser window. Keep it open and press Enter here '
-                      'when you are logged in.', file=sys.stderr)
-                input()
-                cookies = context.cookies(self.BASE_HOST)
+                browser = playwright.chromium.launch(headless=False,
+                                                     executable_path=self.browser_path)
+                yield browser.new_context(no_viewport=True)
                 browser.close()
         except PlaywrightError as error:
-            raise SessionError(f'Browser login failed: {error}') from error
+            raise SessionError(f'Browser failed: {error}') from error
+
+    def login(self):
+        """
+        Open a browser window, let the user log in and store the session cookies
+        """
+        with self._browser_context() as context:
+            context.new_page().goto(self.DATA_URL)
+            print('Log in using the browser window. Keep it open and press Enter here '
+                  'when you are logged in.', file=sys.stderr)
+            input()
+            self._save_session(context)
+
+    def _save_session(self, context):
+        """Store the portal cookies in a file readable only by the current user."""
+        cookies = context.cookies(list(self.COOKIE_URLS))
 
         if not any(cookie['name'] == self.SESSION_COOKIE for cookie in cookies):
             raise SessionError(f'{self.SESSION_COOKIE} cookie not found, login was not completed')
-
-        self._set_cookies(cookies)
-        self._save_session()
-
-    def _set_cookies(self, cookies):
-        """Replace the cookies of the HTTP session."""
-        self.session.cookies.clear()
-        for cookie in cookies:
-            self.session.cookies.set(cookie['name'], cookie['value'], domain=cookie['domain'],
-                                     path=cookie['path'], secure=cookie['secure'])
-
-    def _save_session(self):
-        """Store the session cookies in a file readable only by the current user."""
-        cookies = [{
-            'name': cookie.name,
-            'value': cookie.value,
-            'domain': cookie.domain,
-            'path': cookie.path,
-            'secure': cookie.secure
-        } for cookie in self.session.cookies]
 
         self.session_file.parent.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(self.session_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -117,7 +109,7 @@ class STScraper:
     def _load_session(self):
         """Load the stored session cookies."""
         try:
-            self._set_cookies(json.loads(self.session_file.read_text(encoding='utf8')))
+            return json.loads(self.session_file.read_text(encoding='utf8'))
         except FileNotFoundError as error:
             raise SessionError('No saved session, run with --login first') from error
 
@@ -279,18 +271,23 @@ class STScraper:
         :param kwargs:
         :return:
         """
-        self._load_session()
+        cookies = self._load_session()
 
-        response = self.session.get(self._get_data_url(**kwargs), timeout=60)
-        response.raise_for_status()
+        with self._browser_context() as context:
+            context.add_cookies(cookies)
+            response = context.new_page().goto(self._get_data_url(**kwargs),
+                                               wait_until='domcontentloaded')
+            if not response.ok:
+                raise SessionError(f'The portal returned HTTP {response.status}')
 
-        values = PyQuery(response.text)('div.chart').attr('data-values')
-        if not values:
-            raise SessionError('No consumption data in the response. The session has probably '
-                               'expired, run with --login again')
+            values = PyQuery(response.text())('div.chart').attr('data-values')
+            if not values:
+                raise SessionError('No consumption data in the response. The session has probably '
+                                   'expired, run with --login again')
 
-        # The portal may have issued a new session cookie
-        self._save_session()
+            # The portal may have issued a new session cookie
+            self._save_session(context)
+
         return json.loads(values)
 
 
@@ -304,7 +301,7 @@ def main():
     parser.add_argument('--login', action='store_true',
                         help='Open a browser window to log in and save the session')
     parser.add_argument('--browser', default=None,
-                        help='Path to a Chromium based browser used for --login')
+                        help='Path to a Chromium based browser')
     parser.add_argument('--objectid', default=None, help='Object ID')
     parser.add_argument('--meter', default=None, help='Electricity meter ID')
     parser.add_argument('--period', default='month', help='Report data time period')
@@ -316,7 +313,7 @@ def main():
     opts = parser.parse_args()
 
     if opts.login:
-        STScraper().login(opts.browser)
+        STScraper(browser_path=opts.browser).login()
         print(f'Session saved in {SESSION_FILE}', file=sys.stderr)
         if not opts.objectid and not opts.meter:
             return
@@ -327,7 +324,7 @@ def main():
     if not opts.meter:
         raise TypeError('Electricity meter ID must be set')
 
-    scraper = STScraper(opts.objectid, opts.meter)
+    scraper = STScraper(opts.objectid, opts.meter, opts.browser)
 
     # Adjusted call to data retrieval methods based on selected period
     if opts.period == 'year':
@@ -349,5 +346,5 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (SessionError, requests.RequestException) as exc:
+    except SessionError as exc:
         sys.exit(f'Error: {exc}')
