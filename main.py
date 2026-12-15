@@ -40,6 +40,12 @@ class NotLoggedInError(SessionError):
     """
 
 
+class NoDataError(Exception):
+    """
+    The portal has no readings for the requested period
+    """
+
+
 class STScraper:
     """
     Smart electricity meter consumption data scraper class for e-st.lv
@@ -278,7 +284,12 @@ class STScraper:
         :param response_data: graph json source
         :return: parsed data
         """
+        if 'A+' not in response_data['values']:
+            raise NoDataError('The portal has no readings for this period yet')
+
         response_cons_data = response_data['values']['A+']['total']['data']
+        if not response_cons_data:
+            raise NoDataError('The portal has no readings for this period yet')
 
         if "A-" in response_data['values'].keys():
             response_neto_data = response_data['values']['A-']['total']['data']
@@ -435,5 +446,5 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except SessionError as exc:
+    except (SessionError, NoDataError) as exc:
         sys.exit(f'Error: {exc}')

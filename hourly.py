@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 
-from main import STScraper, SessionError
+from main import NoDataError, STScraper, SessionError
 
 
 def get_days(year, month, today=None):
@@ -63,8 +63,13 @@ def main():
 
     with scraper.browser_session():
         for day in days:
-            data = scraper.get_day_data(year=f'{day:%Y}', month=f'{day:%m}', day=f'{day:%d}',
-                                        granularity=granularity)
+            try:
+                data = scraper.get_day_data(year=f'{day:%Y}', month=f'{day:%m}', day=f'{day:%d}',
+                                            granularity=granularity)
+            except NoDataError:
+                print(f'Skipped {day}, the portal has no readings for it yet')
+                continue
+
             if opts.quarter_hours and not is_quarter_hourly(data):
                 raise SessionError(f'The portal did not return 15 minute data for {day}')
 
