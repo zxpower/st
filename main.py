@@ -261,7 +261,6 @@ class STScraper:
             params['date'] = f'{day}.{month}.{year}'
             params['granularity'] = granularity
 
-        print(self.DATA_URL + '?' + urlencode(params))
         return self.DATA_URL + '?' + urlencode(params)
 
     @staticmethod
