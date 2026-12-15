@@ -4,7 +4,7 @@ Script allows you to scrape your smart electricity meter consumption data from [
 
 ## Example usage
 
-Example code is included in `main.py` file. To start using script first prepare environment and install necessary packages:
+Example code is included in `main.py` file. Python 3.10 or newer is required. To start using script first prepare environment and install necessary packages:
 
 ```bash
 python3 -m venv venv
@@ -12,12 +12,24 @@ source venv/bin/activate
 pip3 install -r requirements.txt
 ```
 
-Then you can run following command by replacing `username` with your Mans e-ST portal's username, `password` with your password, `objectid` and `meter` params could be obtained from Mans e-ST [Objektu informācija](https://mans.e-st.lv/lv/private/objektu-parskats/) page by inspecting your property details and looking for "Objekta EIC kods" and "Skaitītāja numurs".
+### Log in
+
+The portal only accepts logins through external identity providers, so the login is done in a browser window:
+
+```bash
+python3 main.py --login
+```
+
+Log in using the opened window, then return to the terminal and press Enter while the window is still open. The session cookies are saved in `~/.config/st-scraper/session.json`. Anyone with this file can access your account while the session is valid, so do not share it. When the session expires, run `--login` again.
+
+Installed Chrome, Brave, Edge or Chromium is used automatically. Use `--browser` to specify the path of another Chromium based browser, or run `playwright install chromium` if you have none. Browser extensions are not available in the login window, so use a login method that does not need them.
+
+### Get the data
+
+Run following command by replacing `objectid` and `meter` params, which could be obtained from Mans e-ST [Objektu informācija](https://mans.e-st.lv/lv/private/objektu-parskats/) page by inspecting your property details and looking for "Objekta EIC kods" and "Skaitītāja numurs".
 
 ```bash
 python3 main.py \
-    --username 'username' \
-    --password 'password' \
     --objectid 'objectid' \
     --meter meter \
     --period day \

@@ -4,10 +4,33 @@ Smart electricity meter consumption data scraper for e-st.lv
 
 import json
 import argparse
+import os
+import shutil
+import sys
 from datetime import datetime, timezone, timedelta
+from pathlib import Path
 from urllib.parse import urlencode
 import requests
+from playwright.sync_api import Error as PlaywrightError, sync_playwright
 from pyquery import PyQuery
+
+SESSION_FILE = Path.home() / '.config' / 'st-scraper' / 'session.json'
+
+BROWSERS = (
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    'google-chrome',
+    'brave-browser',
+    'microsoft-edge',
+    'chromium',
+)
+
+
+class SessionError(Exception):
+    """
+    Saved session is missing, expired or could not be created
+    """
 
 
 class STScraper:
@@ -16,7 +39,7 @@ class STScraper:
     """
 
     BASE_HOST = 'https://mans.e-st.lv'
-    LOGIN_URL = BASE_HOST + '/lv/private/user-authentification/'
+    SESSION_COOKIE = 'PROD_ST_SESSION'
     DATA_URL = BASE_HOST + '/lv/private/paterini-un-norekini/paterinu-grafiki/'
 
     # Data url parameters
@@ -28,21 +51,75 @@ class STScraper:
     GRANULARITY_HOUR = 'H'
     GRANULARITY_DAY = 'D'
 
-    def __init__(self, login, password, object_id, meter_id):
+    def __init__(self, object_id=None, meter_id=None, session_file=SESSION_FILE):
         """
         Class initialisation
 
-        :param login: username
-        :param password: user password
-        :param meter_id: object EIC ID
+        :param object_id: object EIC ID
         :param meter_id: smart meter ID
+        :param session_file: file where the session cookies are stored
         """
-        self.login = login
-        self.password = password
         self.object_id = object_id
         self.meter_id = meter_id
 
+        self.session_file = Path(session_file)
         self.session = requests.Session()
+
+    def login(self, browser_path=None):
+        """
+        Open a browser window, let the user log in and store the session cookies
+
+        :param browser_path: Chromium based browser executable
+        """
+        browser_path = browser_path or next(filter(None, map(shutil.which, BROWSERS)), None)
+
+        try:
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(headless=False, executable_path=browser_path)
+                context = browser.new_context(no_viewport=True)
+                context.new_page().goto(self.DATA_URL)
+                print('Log in using the browser window. Keep it open and press Enter here '
+                      'when you are logged in.', file=sys.stderr)
+                input()
+                cookies = context.cookies(self.BASE_HOST)
+                browser.close()
+        except PlaywrightError as error:
+            raise SessionError(f'Browser login failed: {error}') from error
+
+        if not any(cookie['name'] == self.SESSION_COOKIE for cookie in cookies):
+            raise SessionError(f'{self.SESSION_COOKIE} cookie not found, login was not completed')
+
+        self._set_cookies(cookies)
+        self._save_session()
+
+    def _set_cookies(self, cookies):
+        """Replace the cookies of the HTTP session."""
+        self.session.cookies.clear()
+        for cookie in cookies:
+            self.session.cookies.set(cookie['name'], cookie['value'], domain=cookie['domain'],
+                                     path=cookie['path'], secure=cookie['secure'])
+
+    def _save_session(self):
+        """Store the session cookies in a file readable only by the current user."""
+        cookies = [{
+            'name': cookie.name,
+            'value': cookie.value,
+            'domain': cookie.domain,
+            'path': cookie.path,
+            'secure': cookie.secure
+        } for cookie in self.session.cookies]
+
+        self.session_file.parent.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(self.session_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with open(descriptor, 'w', encoding='utf8') as f:
+            json.dump(cookies, f)
+
+    def _load_session(self):
+        """Load the stored session cookies."""
+        try:
+            self._set_cookies(json.loads(self.session_file.read_text(encoding='utf8')))
+        except FileNotFoundError as error:
+            raise SessionError('No saved session, run with --login first') from error
 
     def _get_current_date(self):
         """Get the current year, month, and day as a dictionary."""
@@ -197,31 +274,23 @@ class STScraper:
 
     def _fetch_remote_data(self, **kwargs):
         """
-        Do authentification and retrieve the data
+        Retrieve the data using the stored session
 
         :param kwargs:
         :return:
         """
-        response = self.session.get(self._get_data_url(**kwargs))
-        root = PyQuery(response.text)
+        self._load_session()
 
-        fields = (
-            '_token',
-            'returnUrl',
-            'login',
-            'password'
-        )
+        response = self.session.get(self._get_data_url(**kwargs), timeout=60)
+        response.raise_for_status()
 
-        values = {}
-        for field in fields:
-            values[field] = root(f'input[name={field}]').attr('value')
+        values = PyQuery(response.text)('div.chart').attr('data-values')
+        if not values:
+            raise SessionError('No consumption data in the response. The session has probably '
+                               'expired, run with --login again')
 
-        values['login'] = self.login
-        values['password'] = self.password
-
-        response = self.session.post(self.LOGIN_URL, data=values)
-        root = PyQuery(response.text)
-        values = root('div.chart').attr('data-values')
+        # The portal may have issued a new session cookie
+        self._save_session()
         return json.loads(values)
 
 
@@ -232,8 +301,10 @@ def main():
     parser = argparse.ArgumentParser(
         description='mans.e-st.lv electricity consumption data scraper'
     )
-    parser.add_argument('--username', default=None, help='Website username')
-    parser.add_argument('--password', default=None, help='Website password')
+    parser.add_argument('--login', action='store_true',
+                        help='Open a browser window to log in and save the session')
+    parser.add_argument('--browser', default=None,
+                        help='Path to a Chromium based browser used for --login')
     parser.add_argument('--objectid', default=None, help='Object ID')
     parser.add_argument('--meter', default=None, help='Electricity meter ID')
     parser.add_argument('--period', default='month', help='Report data time period')
@@ -244,8 +315,11 @@ def main():
     parser.add_argument('--outfile', default=None, help='Save data in specified file')
     opts = parser.parse_args()
 
-    if not opts.username or not opts.password:
-        raise TypeError('Username and/or password must be set')
+    if opts.login:
+        STScraper().login(opts.browser)
+        print(f'Session saved in {SESSION_FILE}', file=sys.stderr)
+        if not opts.objectid and not opts.meter:
+            return
 
     if not opts.objectid:
         raise TypeError('Object ID must be set')
@@ -253,7 +327,7 @@ def main():
     if not opts.meter:
         raise TypeError('Electricity meter ID must be set')
 
-    scraper = STScraper(opts.username, opts.password, opts.objectid, opts.meter)
+    scraper = STScraper(opts.objectid, opts.meter)
 
     # Adjusted call to data retrieval methods based on selected period
     if opts.period == 'year':
@@ -273,4 +347,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except (SessionError, requests.RequestException) as exc:
+        sys.exit(f'Error: {exc}')
