@@ -66,3 +66,13 @@ python3 hourly.py \
 Add `--quarter-hours` to get 15 minute data instead. It is saved in separate files, e.g. `data/<meter>/2026-11-01-15min.json`.
 
 The times in the files are in UTC and mark the end of each interval.
+
+### Get NETO accounting data
+
+`neto.py` saves the monthly data of the [NETO page](https://mans.e-st.lv/lv/private/paterini-un-norekini/elektroenergijas-neto-norekinu-sistema/) for each meter in `data/<meter>/neto.json`. If you have several accounts in the portal, the script switches between them and returns to the account that was active. Use `--meter` to get only one of the meters.
+
+```bash
+python3 neto.py
+```
+
+Each month has the consumed electricity (`A+`), the electricity sent to the grid (`A-`), the accumulated electricity at the end of the month (`balance`) and the consumption sent to the supplier for the invoice (`payable`), all in kWh. The portal adds a month after it has ended. The accumulated electricity is deleted on March 1.
