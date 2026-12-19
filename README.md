@@ -2,6 +2,8 @@
 
 Script allows you to scrape your smart electricity meter consumption data from [AS Sadales tīkls klientu portāls](https://mans.e-st.lv) website for selected period (`day`, `month` or `year`) and output it to file in JSON format or output to console.
 
+To view the data in charts and compare costs, see [View the data](#view-the-data).
+
 ## Example usage
 
 Example code is included in `main.py` file. Python 3.10 or newer is required. To start using script first prepare environment and install necessary packages:
@@ -76,3 +78,17 @@ python3 neto.py
 ```
 
 Each month has the consumed electricity (`A+`), the electricity sent to the grid (`A-`), the accumulated electricity at the end of the month (`balance`) and the consumption sent to the supplier for the invoice (`payable`), all in kWh. The portal adds a month after it has ended. The accumulated electricity is deleted on March 1.
+
+## View the data
+
+The files saved by `hourly.py` and `neto.py` can be viewed in [edisplay](https://github.com/zxpower/edisplay), a local dashboard with the consumption, Nord Pool prices of Latvia, cost comparisons and offers of other suppliers. By default it reads the files from `../st/data`, so clone it next to this directory:
+
+```bash
+cd ..
+git clone https://github.com/zxpower/edisplay
+cd edisplay
+docker compose up -d --build
+docker compose exec edisplay import
+```
+
+Then open http://localhost:8090. Run the `import` command again after downloading new data. See the [edisplay README](https://github.com/zxpower/edisplay#readme) for details.
